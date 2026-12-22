@@ -44,7 +44,7 @@ class Sensitivity:
 
 @dataclass(frozen=True)
 class FirmwareVersion:
-    firmware_type: int
+    model: int
     major: int
     minor: int
 
@@ -134,7 +134,7 @@ class LD2451:
                 angle, distance, direction, speed, snr = payload[offset : offset + 5]
                 # Observed modules use 01 for approaching, matching the alarm.
                 # The V1.03 protocol examples give the opposite mapping.
-                movement = {0: "away", 1: "approaching"}.get(
+                movement = {0: "away", 1: "appr"}.get(
                     direction, f"unknown ({direction})"
                 )
                 parts.append(
@@ -372,13 +372,19 @@ class LD2451:
         min_speed_kmh: int,
         delay_s: int,
         timeout: float = 1.0,
-    ) -> None:
-        """Set detection parameters. The timeout applies to each command."""
+    ) -> bool:
+        """Apply detection settings if changed. Return whether they were written."""
+        desired = DetectionSettings(
+            distance_m, self.Direction(direction), min_speed_kmh, delay_s
+        )
         with self.configuration(timeout=timeout):
+            if self.get_detection(timeout=timeout) == desired:
+                return False
             self.set_detection(
-                distance_m=distance_m,
-                direction=direction,
-                min_speed_kmh=min_speed_kmh,
-                delay_s=delay_s,
+                distance_m=desired.distance_m,
+                direction=desired.direction,
+                min_speed_kmh=desired.min_speed_kmh,
+                delay_s=desired.delay_s,
                 timeout=timeout,
             )
+        return True

@@ -2,46 +2,58 @@
 """Command-line reader for HLK-LD2451 radar frames."""
 
 import argparse
+import re
 import sys
 import time
 
 import serial
 
+from ble_serial import BLESerial
 from ld2451 import LD2451
+
+
+def is_bluetooth_address(port: str) -> bool:
+    """Recognize Bluetooth MAC addresses and CoreBluetooth UUIDs."""
+    return bool(
+        re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", port)
+        or re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", port),
+    )
 
 
 def main() -> None:
     """Print complete radar frames from the selected serial port."""
     parser = argparse.ArgumentParser(description="Read frames from an HLK-LD2451")
-    parser.add_argument("port", help="serial port, for example /dev/ttyUSB0")
+    parser.add_argument("port", help="serial device path or Bluetooth address")
     parser.add_argument("--baudrate", type=int, default=115200)
+    parser.add_argument(
+        "--bluetooth",
+        action="store_true",
+        help="force BLE for other device identifiers",
+    )
     args = parser.parse_args()
 
-    with serial.Serial(args.port, args.baudrate, timeout=0) as port:
+    bluetooth_address = is_bluetooth_address(args.port)
+    connection = (
+        BLESerial(args.port.upper() if bluetooth_address else args.port)
+        if args.bluetooth or bluetooth_address
+        else serial.Serial(args.port, args.baudrate, timeout=0)
+    )
+    with connection as port:
         radar = LD2451(port)
-        try:
-            with radar.configuration():
-                firmware = radar.get_firmware_version()
-            print(
-                f"Radar firmware V{firmware.major >> 8:X}.{firmware.major & 0xFF:02X}."
-                f"{firmware.minor:08X} (type 0x{firmware.firmware_type:04X})",
-                flush=True,
-            )
-        except (TimeoutError, RuntimeError) as exc:
-            print(f"Reading radar firmware failed: {exc}", file=sys.stderr, flush=True)
-            raise
-        print("Configuring radar...", flush=True)
-        try:
-            radar.configure(
-                distance_m=100,
-                direction=LD2451.Direction.BOTH,
-                min_speed_kmh=10,
-                delay_s=3,
-            )
-        except (TimeoutError, RuntimeError) as exc:
-            print(f"Radar configuration failed: {exc}", file=sys.stderr, flush=True)
-            raise
-        print("Radar configuration succeeded", flush=True)
+        with radar.configuration():
+            firmware = radar.get_firmware_version()
+        print(
+            f"Radar firmware V{firmware.major >> 8:X}.{firmware.major & 0xFF:02X}."
+            f"{firmware.minor:08X} (model 0x{firmware.model:04X})",
+            flush=True,
+        )
+        updated = radar.configure(
+            distance_m=100, direction=LD2451.Direction.BOTH, min_speed_kmh=0, delay_s=0,
+        )
+        print(
+            "Configuration updated" if updated else "Configuration unchanged",
+            flush=True,
+        )
         next_dot = time.monotonic() + 1.0
         try:
             while True:
@@ -55,7 +67,6 @@ def main() -> None:
                     if decoded != "Report: no targets":
                         print(f"\n{decoded}")
                         next_dot = time.monotonic() + 1.0
-                        continue
                 now = time.monotonic()
                 if now >= next_dot:
                     print(".", end="", flush=True)
